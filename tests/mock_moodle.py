@@ -54,6 +54,10 @@ class MockServer:
         self.now = int(time.time())
         self.world = world(self.now)
         self.posts: list[str] = []
+        # Failure modes: None, "503", "html" (maintenance page), "timeout", "sitemaintenance"
+        self.mode: str | None = None
+        self.maintenance = {"maintenanceenabled": 0, "maintenancemessage": ""}
+        self.hook_status = 200
         self.fail = {"core_course_get_contents":  # error text includes a course name
                      f"Course {COURSE_FULL} is temporarily unavailable"}
         mock = self
@@ -65,15 +69,38 @@ class MockServer:
             def do_POST(self):
                 body = self.rfile.read(int(self.headers.get("Content-Length", 0)))
                 if self.path == "/hook":
+                    if mock.hook_status != 200:
+                        return self.reply({"ok": False}, mock.hook_status)
                     payload = json.loads(body)
                     mock.posts.append(payload.get("text") or payload.get("content") or "")
                     return self.reply({"ok": True})
+                if self.path.startswith("/lib/ajax/service-nologin.php"):
+                    return self.reply([{"error": False, "data": {"sitename": "Mock Moodle",
+                                                                  **mock.maintenance}}])
+                if mock.mode == "timeout":
+                    time.sleep(1.5)
+                    return self.reply({})
+                if mock.mode == "503":
+                    return self.reply_html("<html><body>Service Unavailable</body></html>", 503)
+                if mock.mode == "html":
+                    return self.reply_html("<html><h1>Site under maintenance</h1></html>", 200)
+                if mock.mode == "sitemaintenance":
+                    return self.reply({"exception": "moodle_exception", "errorcode": "sitemaintenance",
+                                       "message": "Site is under maintenance"})
                 form = dict(urllib.parse.parse_qsl(body.decode()))
                 self.reply(mock.answer(form.get("wsfunction", ""), form))
 
-            def reply(self, obj):
+            def reply_html(self, html: str, status: int):
+                data = html.encode()
+                self.send_response(status)
+                self.send_header("Content-Type", "text/html")
+                self.send_header("Content-Length", str(len(data)))
+                self.end_headers()
+                self.wfile.write(data)
+
+            def reply(self, obj, status=200):
                 data = json.dumps(obj).encode()
-                self.send_response(200)
+                self.send_response(status)
                 self.send_header("Content-Type", "application/json")
                 self.send_header("Content-Length", str(len(data)))
                 self.end_headers()
@@ -85,6 +112,7 @@ class MockServer:
 
     def close(self):
         self.httpd.shutdown()
+        self.httpd.server_close()
 
     def answer(self, fn: str, form: dict):
         if fn in self.fail:
@@ -109,6 +137,9 @@ class MockServer:
             return {"notifications": W["notif"]}
         if fn == "gradereport_user_get_grade_items":
             return {"usergrades": [{"gradeitems": W["grades"]}]}
+        if fn == "core_course_get_contents":
+            return [{"modules": [{"id": 200, "name": MODULE, "modname": "resource",
+                                  "url": "http://x/m", "contents": [{"timemodified": self.now}]}]}]
         if fn == "core_calendar_get_calendar_events":
             return {"events": W["cal"]}
         return {"exception": "x", "errorcode": "unknownfunction", "message": fn}

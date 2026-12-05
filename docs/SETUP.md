@@ -9,6 +9,7 @@ that allows the official Moodle mobile app (most do).
 - ☀️ A morning digest of today's classes, overdue work and everything due this week
 - ⏰ A reminder 30 minutes before each class
 - 🔑 A warning when your Moodle token needs renewing
+- ⚠️ A heads-up if Moodle is down or in maintenance, and when it's back
 
 **Costs:** free. It runs on GitHub Actions in your own copy of the repo and posts to a free Slack,
 Discord or Mattermost channel.
@@ -18,7 +19,7 @@ Discord or Mattermost channel.
 ## Contents
 0. [Before you start](#0-before-you-start)
 1. [Check your university's Moodle works](#1-check-your-universitys-moodle-works)
-2. [Make your own copy of the repo](#2-make-your-own-copy-of-the-repo)
+2. [Fork the repo](#2-fork-the-repo) (or [2b: a private copy](#2b-alternative-a-private-copy-from-the-template))
 3. [Set up a chat channel](#3-set-up-a-chat-channel)
 4. [Install the GitHub command-line tool](#4-install-the-github-command-line-tool)
 5. [Tell the watcher about your Moodle and chat](#5-tell-the-watcher-about-your-moodle-and-chat)
@@ -59,25 +60,14 @@ Look for `"enablemobilewebservice":1` in the output.
 *No curl, or not sure how to read the output? Skip ahead: `get_token.py` in step 6 runs the same check first
 and stops with a plain-English message if your Moodle isn't supported.*
 
-## 2. Make your own copy of the repo
-The watcher lives at **https://github.com/kings1ay3r/moodle-watch**. Pick one way to copy it:
+## 2. Fork the repo
+The watcher lives at **https://github.com/kings1ay3r/moodle-watch**.
 
-| | **A. Fork** (easy updates) | **B. Template → Private** (most private) |
-|---|---|---|
-| Your copy is | Public | Private |
-| Your run logs | Visible to anyone, but they show only counts | Only you |
-| Updates | One click (**Sync fork**) | A few commands |
-| Free Actions minutes | Unlimited | 2,000 a month (enough) |
-
-Logs never contain course names, titles, grades or your name, and a test on every change enforces that.
-They do show your settings *variables* (like your Moodle address and timezone). Secrets such as your token and
-webhook are always hidden. **Not sure? Choose B.**
-
-### Option A: Fork
-1. Open https://github.com/kings1ay3r/moodle-watch and click **Fork → Create fork**.
+1. Open it and click **Fork → Create fork**.
 2. In **your** fork, click the **Actions** tab, then **"I understand my workflows, go ahead and enable them"**.
    New forks start with scheduled workflows turned off, and nothing runs until you click this.
-3. Download it and point `gh` at your fork (needed for steps 5–6):
+3. Download it and point `gh` at your fork, which steps 5–6 need. (If you haven't installed `gh` yet, do step 4
+   first and come back.)
    ```bash
    gh repo clone <you>/moodle-watch
    ```
@@ -87,32 +77,37 @@ webhook are always hidden. **Not sure? Choose B.**
    ```bash
    gh repo set-default <you>/moodle-watch
    ```
-4. In this guide, read **`<you>/moodle-watcher`** as **`<you>/moodle-watch`**.
-5. **Updating later:** on your fork's GitHub page click **Sync fork → Update branch**, or run
+4. **Updating later:** on your fork's GitHub page click **Sync fork → Update branch**, or run
    `gh repo sync <you>/moodle-watch`.
 
-### Option B: Use this template → Private
-1. Open https://github.com/kings1ay3r/moodle-watch and click the green **Use this template → Create a new repository**.
-2. Name it e.g. `moodle-watcher`, choose **Private**, and click **Create repository**.
-3. Download the code to your computer (needed for step 6):
+Until you finish the setup, each scheduled run just logs `MOODLE_TOKEN is not set: skipping` and stays green,
+so no failure emails.
+
+> **Forks are always public.** Anyone can read your fork's run logs, but they show only counts, never course
+> names, titles, grades or your name (a test enforces this on every change). They do show your settings
+> *variables* such as your Moodle address and timezone. Secrets like your token and webhook are always hidden.
+> If you'd rather nothing at all be public, use [2b](#2b-alternative-a-private-copy-from-the-template) instead.
+
+### 2b. Alternative: a private copy from the template
+Choose this if you want your repo, its logs and its settings completely private. The catch: updates are manual,
+and private repos get 2,000 free Actions minutes a month (the watcher uses about 1,100).
+1. Open https://github.com/kings1ay3r/moodle-watch and click **Use this template → Create a new repository**.
+2. Name it `moodle-watch`, choose **Private**, and click **Create repository**. With the same name, every
+   command in this guide works as written.
+3. Download it:
    ```bash
-   gh repo clone <you>/moodle-watcher
+   gh repo clone <you>/moodle-watch
    ```
    ```bash
-   cd moodle-watcher
+   cd moodle-watch
    ```
-4. **Updating later** (run inside the folder; the extra flag is only needed the first time):
+4. **Updating later** (inside the folder; the extra flag is only needed the first time):
    ```bash
    git remote add upstream https://github.com/kings1ay3r/moodle-watch.git
    ```
    ```bash
    git fetch upstream && git merge upstream/main --allow-unrelated-histories && git push
    ```
-
-(If you haven't installed `gh` yet, do step 4 first and come back.)
-
-Either way, until you finish the setup each scheduled run just logs `MOODLE_TOKEN is not set: skipping` and stays
-green, so no failure emails.
 
 ## 3. Set up a chat channel
 Choose **one**. If you have no preference, use **Slack** or **Discord**: both are free and have good phone apps.
@@ -147,41 +142,41 @@ gh auth login
 ```
 
 ## 5. Tell the watcher about your Moodle and chat
-Run these in a terminal. Replace `<you>/moodle-watcher` and the values in quotes.
+Run these in a terminal. Replace `<you>` with your GitHub username, and the values in quotes.
 
 **Your Moodle address** (skip this only if you're at VILNIUS TECH, which is the default).
 `get_token.py` in step 6 reads this variable, checks it, and saves it again, so you can set it here or pass
 `--url` there:
 ```bash
-gh variable set MOODLE_URL --repo <you>/moodle-watcher --body "https://moodle.example.edu"
+gh variable set MOODLE_URL --repo <you>/moodle-watch --body "https://moodle.example.edu"
 ```
 
 **Your timezone** ([list of names](https://en.wikipedia.org/wiki/List_of_tz_database_time_zones), default `Europe/Vilnius`):
 ```bash
-gh variable set WATCH_TZ --repo <you>/moodle-watcher --body "Europe/Berlin"
+gh variable set WATCH_TZ --repo <you>/moodle-watch --body "Europe/Berlin"
 ```
 
 **Your chat app** (`slack`, `discord` or `mattermost`):
 ```bash
-gh variable set CHAT_FLAVOR --repo <you>/moodle-watcher --body slack
+gh variable set CHAT_FLAVOR --repo <you>/moodle-watch --body slack
 ```
 
 **Your webhook URL.** This asks you to paste it, and it's stored encrypted:
 ```bash
-gh secret set CHAT_WEBHOOK_URL --repo <you>/moodle-watcher
+gh secret set CHAT_WEBHOOK_URL --repo <you>/moodle-watch
 ```
 
 ## 6. Get your Moodle token
 The token is a key the official Moodle app uses. You get it **once** by signing in normally (authenticator included).
 The script checks it works and stores it in GitHub **without showing it on screen**.
 
-From inside the `moodle-watcher` folder (step 2.5), run:
+From inside the `moodle-watch` folder (step 2), run:
 ```bash
-python3 get_token.py --repo <you>/moodle-watcher
+python3 get_token.py --repo <you>/moodle-watch
 ```
 Not at VILNIUS TECH and skipped `MOODLE_URL` in step 5? Add your address:
 ```bash
-python3 get_token.py --repo <you>/moodle-watcher --url https://moodle.example.edu
+python3 get_token.py --repo <you>/moodle-watch --url https://moodle.example.edu
 ```
 
 First it checks your Moodle and prints `✓ <University>: Moodle mobile app service is on.` If it says the
@@ -202,7 +197,7 @@ Then it prints a link and waits:
 ✅ Success looks like:
 ```
 ✓ Token works for <Your Name> on <University>
-✓ Stored MOODLE_TOKEN, MOODLE_URL and MOODLE_TOKEN_ISSUED=<today> in <you>/moodle-watcher.
+✓ Stored MOODLE_TOKEN, MOODLE_URL and MOODLE_TOKEN_ISSUED=<today> in <you>/moodle-watch.
 ```
 `MOODLE_TOKEN_ISSUED` (today's date) is what lets the watcher warn you before the token expires (see step 9).
 
@@ -212,16 +207,16 @@ Then it prints a link and waits:
 ## 7. Turn it on and test it
 Make sure the schedule is on (it's harmless if it already is), then start a run:
 ```bash
-gh workflow enable "Moodle watcher" --repo <you>/moodle-watcher
+gh workflow enable "Moodle watcher" --repo <you>/moodle-watch
 ```
 ```bash
-gh workflow run "Moodle watcher" --repo <you>/moodle-watcher
+gh workflow run "Moodle watcher" --repo <you>/moodle-watch
 ```
 
 After about a minute you should get **"✅ Moodle watcher connected … watching N course(s)"**, followed by your digest.
 Check the result:
 ```bash
-gh run list --repo <you>/moodle-watcher --limit 3
+gh run list --repo <you>/moodle-watch --limit 3
 ```
 
 From now on it runs **every 30 minutes, about 06:00–23:30**. GitHub's scheduler can start runs 5–15 minutes late; that's normal.
@@ -240,21 +235,21 @@ fails (for example, the bot isn't in the channel), it falls back to waiting.
 4. Get the channel ID: right-click the channel → **View channel details** → it's at the bottom (`C0…`).
 5. Store both:
    ```bash
-   gh secret set SLACK_BOT_TOKEN --repo <you>/moodle-watcher
+   gh secret set SLACK_BOT_TOKEN --repo <you>/moodle-watch
    ```
    ```bash
-   gh variable set SLACK_CHANNEL_ID --repo <you>/moodle-watcher --body C0XXXXXXX
+   gh variable set SLACK_CHANNEL_ID --repo <you>/moodle-watch --body C0XXXXXXX
    ```
 
 ### 8.2 Classes that aren't in Moodle
 Classes are read from Moodle's calendar: attendance sessions, BigBlueButton, Zoom and Teams meetings, and timed course events.
 If your timetable lives somewhere else and offers an **iCal / .ics link**, add it:
 ```bash
-gh secret set CLASS_ICAL_URL --repo <you>/moodle-watcher
+gh secret set CLASS_ICAL_URL --repo <you>/moodle-watch
 ```
 
 ### 8.3 Settings you can change
-Set any of these with `gh variable set NAME --repo <you>/moodle-watcher --body VALUE`:
+Set any of these with `gh variable set NAME --repo <you>/moodle-watch --body VALUE`:
 
 | Variable | Default | What it does |
 |---|---|---|
@@ -265,6 +260,9 @@ Set any of these with `gh variable set NAME --repo <you>/moodle-watcher --body V
 | `ALERT_HOURS` | `48` | How early "deadline soon" alerts fire |
 | `CLASS_LEAD_MIN` | `30` | Minutes before class for the reminder |
 | `CLASS_WAIT_MAX_MIN` | `40` | Longest a run will wait to send a reminder on time (webhook mode) |
+| `DOWN_ALERT_AFTER` | `2` | Failed runs in a row before "Can't reach Moodle" |
+| `DOWN_REMIND_HOURS` | `6` | How often to repeat that alert while Moodle is down |
+| `SECTION_ALERT_AFTER` | `3` | Runs in a row one part (grades, forums…) can fail before an alert |
 | `MOODLE_TOKEN_ISSUED` | set by `get_token.py` | Date the token was made; the basis for the expiry estimate |
 | `MOODLE_TOKEN_EXPIRES` | (none) | The token's real expiry date, if you know it. Takes priority over the estimate |
 | `TOKEN_LIFETIME_DAYS` | `84` | Assumed token lifetime (Moodle's 12-week default) |
@@ -283,16 +281,16 @@ Tokens expire. Moodle's default is 12 weeks, but your university can set a diffe
 - **If you know the real date** (*Moodle → Preferences → Security keys → Valid until*, if your university shows it),
   pass it when you create or renew the token, and the warning uses it instead of the estimate:
   ```bash
-  python3 get_token.py --repo <you>/moodle-watcher --valid-until 2027-02-27
+  python3 get_token.py --repo <you>/moodle-watch --valid-until 2027-02-27
   ```
   If your university uses a different lifetime, you can instead set
-  `gh variable set TOKEN_LIFETIME_DAYS --repo <you>/moodle-watcher --body 30`.
+  `gh variable set TOKEN_LIFETIME_DAYS --repo <you>/moodle-watch --body 30`.
 - **Backstop:** if the token stops working anyway, you get a **🔑 "token expired or revoked"** message once a day.
 
 To renew, run the same command as in step 6 and sign in again. It keeps your `MOODLE_URL`, resets
 `MOODLE_TOKEN_ISSUED` to today, and clears an old `MOODLE_TOKEN_EXPIRES` unless you pass `--valid-until` again:
 ```bash
-python3 get_token.py --repo <you>/moodle-watcher
+python3 get_token.py --repo <you>/moodle-watch
 ```
 Nothing else changes. The next run continues where it left off, including alerts for anything you missed.
 **Logging out of Moodle in your browser does *not* affect the token.**
@@ -301,23 +299,27 @@ Nothing else changes. The next run continues where it left off, including alerts
 
 | Problem | Fix |
 |---|---|
-| `can't open file … get_token.py` | You're not in the repo folder. `cd moodle-watcher` first (step 2.5). |
+| `can't open file … get_token.py` | You're not in the repo folder. `cd moodle-watch` first (step 2). |
 | `gh: command not found` | Do step 4. Then open a **new** terminal window. |
 | `Signature mismatch` | You pasted a token from an older link. Run the script again and use the **new** link. |
 | `That doesn't look like a moodlemobile://token=… value` | You copied only part of it. Copy the whole `location` value. |
 | No `launch.php` row in DevTools | DevTools wasn't open before the page loaded. Open it, tick Preserve log, and **reload**. |
 | Page shows a Moodle error about the mobile service | Your university blocks the mobile app (see step 1). |
-| No "connected" message after the first run | Run `gh run view --repo <you>/moodle-watcher --log` and look at the last lines. Usually the webhook URL is wrong: set it again (step 5). |
+| No "connected" message after the first run | Run `gh run view --repo <you>/moodle-watch --log` and look at the last lines. Usually the webhook URL is wrong: set it again (step 5). |
 | Runs are green but nothing arrives, and the log says `MOODLE_TOKEN is not set: skipping` (or `CHAT_WEBHOOK_URL …`) | Setup isn't finished. Do step 6 (or step 5). |
 | `… has the Moodle mobile app service turned off` | Your university doesn't allow the Moodle app. This watcher can't work there (step 1). |
 | `Couldn't reach a Moodle at …` | Check the address: use the Moodle home page's `https://…` address with no path. |
+| ⚠️ "Can't reach Moodle since …" | Moodle failed 2 runs in a row (about an hour). The reason in brackets says why: `timeout`, `HTTP 503`, `network error`. Usually Moodle itself is down, so wait: you get "✅ Moodle reachable again" when it's back, and a reminder every 6 h until then. If it lasts days, check that `MOODLE_URL` is right. |
+| 🛠️ "Moodle is in maintenance" | Your university is updating Moodle. Its own maintenance note is included when it publishes one. Nothing to do. |
+| ⚠️ "Couldn't read *grades* (or another part) for ~1 h" | That part failed 3 runs in a row while the rest works. The message includes Moodle's error. It often fixes itself; if not, your university may have turned that feature off for the app. |
+| GitHub emails "Run failed: Moodle watcher" | Posting to chat failed, so the run failed on purpose (the log says `Couldn't post to chat (HTTP …)`). Check the webhook still exists and set `CHAT_WEBHOOK_URL` again (step 5). |
 | 🔑 "expires in ~N days" | Normal early warning. Renew when convenient (step 9). |
 | 🔑 "expired or revoked" every day | The token stopped working. Renew it (step 9). |
 | Messages show raw `**stars**` or `<links|…>` | `CHAT_FLAVOR` doesn't match your app. Fix it (step 5). |
 | Missing a course | Courses that ended over 4 months ago, or are hidden, are skipped on purpose. |
 | Hit the Actions minutes limit (private repos get 2,000/month) | Use Slack exact reminders (8.1), or narrow the `cron:` hours. |
-| Fork: nothing ever runs | Open **Actions** in your fork and enable workflows (step 2, option A). |
-| Fork: `gh secret set` says "HTTP 403" or sets it on the wrong repo | Run `gh repo set-default <you>/moodle-watch`, or add `--repo <you>/moodle-watch`. |
+| Nothing ever runs | Open **Actions** in your fork and enable workflows (step 2). |
+| `gh secret set` says "HTTP 403" or sets it on the wrong repo | Run `gh repo set-default <you>/moodle-watch`, or add `--repo <you>/moodle-watch`. |
 | GitHub emailed "scheduled workflow disabled" | The repo was quiet for 60 days and the daily keepalive didn't run. Re-enable it under **Actions → Moodle watcher → Enable workflow**. |
 
 **Test without posting anything.** This prints the messages instead of sending them:
@@ -332,7 +334,7 @@ MOODLE_TOKEN=<token> MOODLE_URL=https://moodle.example.edu python3 watcher.py --
 - **Logs show counts only.** In a public fork anyone can read your run logs, so the watcher never logs course
   names, titles, grades or your name, and its saved state holds only ids, timestamps and hashes. A test enforces
   this on every change. Your settings *variables* do appear in logs; secrets never do. Want none of it public? Use
-  option B (private) in step 2.
+  a private copy ([2b](#2b-alternative-a-private-copy-from-the-template)).
 - **Your password and authenticator are never stored.** You use them only in your own browser, once per token.
 - **Revoke it anytime:** *Moodle → Preferences → Security keys* (if your university shows it), or ask Moodle support.
   The watcher then just goes quiet.
@@ -341,11 +343,11 @@ MOODLE_TOKEN=<token> MOODLE_URL=https://moodle.example.edu python3 watcher.py --
 ## 12. Stopping or removing it
 - **Pause:**
   ```bash
-  gh workflow disable "Moodle watcher" --repo <you>/moodle-watcher
+  gh workflow disable "Moodle watcher" --repo <you>/moodle-watch
   ```
 - **Resume:**
   ```bash
-  gh workflow enable "Moodle watcher" --repo <you>/moodle-watcher
+  gh workflow enable "Moodle watcher" --repo <you>/moodle-watch
   ```
 - **The 60-day rule:** GitHub turns off scheduled workflows in public repos (forks too) after 60 days without
   activity. The watcher re-enables its own workflow once a day through the GitHub API, so a fork keeps running

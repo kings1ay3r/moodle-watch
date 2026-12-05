@@ -59,6 +59,9 @@ jobs:
           MOODLE_TOKEN_EXPIRES: ${{ vars.MOODLE_TOKEN_EXPIRES }}   # optional real expiry date
           TOKEN_LIFETIME_DAYS: ${{ vars.TOKEN_LIFETIME_DAYS }}     # default 84 (12 weeks)
           TOKEN_WARN_DAYS: ${{ vars.TOKEN_WARN_DAYS }}             # default 5
+          DOWN_ALERT_AFTER: ${{ vars.DOWN_ALERT_AFTER }}           # default 2 failed runs
+          DOWN_REMIND_HOURS: ${{ vars.DOWN_REMIND_HOURS }}         # default 6
+          SECTION_ALERT_AFTER: ${{ vars.SECTION_ALERT_AFTER }}     # default 3 runs
         run: python3 watcher.py --state state.json ${{ inputs.digest && '--digest' || '' }}
 
       - name: Save state

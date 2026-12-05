@@ -33,7 +33,7 @@ class Harness:
     def __init__(self, test: unittest.TestCase, flavor="slack"):
         self.mock = MockServer()
         test.addCleanup(self.mock.close)
-        self.moodle = w.Moodle(self.mock.url, "token")
+        self.moodle = w.Moodle(self.mock.url, "token", timeout=0.5, retries=2, retry_delay=0)
         self.dir = tempfile.mkdtemp()
         self.state = os.path.join(self.dir, "state.json")
         self.flavor = flavor
@@ -87,11 +87,12 @@ class TestLogsNeverLeak(unittest.TestCase):
         issued = (datetime.now(w.TZ).date() - timedelta(days=82)).isoformat()
         env = {**CLEAN_ENV, "MOODLE_URL": mock.url, "MOODLE_TOKEN": "t",
                "CHAT_WEBHOOK_URL": mock.url + "/hook", "CHAT_FLAVOR": "slack",
-               "MOODLE_TOKEN_ISSUED": issued}
+               "MOODLE_TOKEN_ISSUED": issued, "MOODLE_RETRIES": "1"}
         logs = ""
-        for step in ("first run", "run with news"):
+        for step in ("first run", "run with news", "outage", "outage", "recovered"):
             if step == "run with news":
                 mock.add_news()
+            mock.mode = "503" if step == "outage" else None
             r = subprocess.run([sys.executable, "-I", os.path.join(ROOT, "watcher.py"),
                                 "--state", state], env=env, capture_output=True, text=True,
                                timeout=120)
@@ -110,7 +111,8 @@ class TestLogsNeverLeak(unittest.TestCase):
 
         chat = "\n".join(mock.posts)  # sanity: the details did reach the chat
         for s in (ASSIGNMENT, CLASS_TITLE, DISCUSSION, NOTIFICATION, GRADE,
-                  "temporarily unavailable", "token expires in"):
+                  "temporarily unavailable", "token expires in", "Can't reach Moodle",
+                  "reachable again", "Couldn't read *course contents*"):
             self.assertIn(s, chat)
 
 
@@ -153,6 +155,87 @@ class TestAlerts(unittest.TestCase):
     def test_chunks_fit_the_platform_limit(self):
         chat = w.Chat("x", "discord", False)
         self.assertTrue(all(len(c) <= 1900 for c in chat._chunks("\n".join(["y" * 300] * 40))))
+
+
+class TestMoodleUnreachable(unittest.TestCase):
+    def down(self, mode, runs=2):
+        h = Harness(self)
+        h.mock.fail = {}
+        h.run()  # healthy first run
+        h.mock.mode = mode
+        return h, [h.run(offset=1800 * (i + 1)) for i in range(runs)]
+
+    def test_one_blip_is_quiet_and_recovers_silently(self):
+        h, (first,) = self.down("503", runs=1)
+        self.assertEqual(first, [])
+        h.mock.mode = None
+        self.assertEqual(h.run(offset=3600), [])  # never alerted, so no "back" message
+        self.assertNotIn("down", h.load())
+
+    def test_alert_after_two_failures_remind_every_6h_then_recovery(self):
+        h, (first, second) = self.down("503")
+        self.assertEqual(first, [])
+        self.assertEqual(len(second), 1)
+        self.assertIn("Can't reach Moodle since", second[0])
+        self.assertIn("HTTP 503", second[0])
+        self.assertIn("2 checks in a row", second[0])
+        self.assertEqual(h.run(offset=3 * 3600), [])            # reminder not due yet
+        self.assertIn("Can't reach Moodle", h.run(offset=8 * 3600)[0])  # 6 h later
+        h.mock.mode = None
+        back = h.run(offset=9 * 3600)
+        self.assertIn("Moodle reachable again", back[0])
+        self.assertIn("down ~8.5 h", back[0])
+        self.assertNotIn("down", h.load())
+
+    def test_timeout(self):
+        _, (_, second) = self.down("timeout")
+        self.assertIn("(timeout,", second[0])
+
+    def test_html_maintenance_page(self):
+        _, (_, second) = self.down("html")
+        self.assertIn("Moodle is in maintenance", second[0])
+        self.assertIn("maintenance page", second[0])
+
+    def test_sitemaintenance_errorcode(self):
+        _, (_, second) = self.down("sitemaintenance")
+        self.assertIn("Moodle is in maintenance", second[0])
+
+    def test_maintenance_message_from_public_config(self):
+        h = Harness(self)
+        h.mock.fail = {}
+        h.run()
+        h.mock.mode = "503"
+        h.mock.maintenance = {"maintenanceenabled": 1,
+                              "maintenancemessage": "<p>Back at <b>18:00</b> &amp; thanks</p>"}
+        h.run(offset=1800)
+        msg = h.run(offset=3600)[0]
+        self.assertIn("Moodle is in maintenance", msg)
+        self.assertIn("maintenance mode", msg)
+        self.assertIn("Back at 18:00 &amp; thanks", msg)  # HTML stripped, Slack-escaped
+
+    def test_section_failing_three_runs_alerts_once(self):
+        h = Harness(self)  # mock fails "course contents" every run
+        outs = [h.run(offset=1800 * i) for i in range(5)]
+        streak = [m for out in outs for m in out if m.startswith("⚠️ Couldn't read *")]
+        self.assertEqual(len(streak), 1)
+        self.assertIn("*course contents* for ~1 h", streak[0])
+        self.assertIn("temporarily unavailable", streak[0])
+        h.mock.fail = {}
+        h.run(offset=1800 * 5)
+        self.assertEqual(h.load()["section_fail"], {})
+
+    def test_chat_failure_fails_the_run(self):
+        mock = MockServer()
+        self.addCleanup(mock.close)
+        mock.hook_status = 500
+        env = {**CLEAN_ENV, "MOODLE_URL": mock.url, "MOODLE_TOKEN": "t",
+               "CHAT_WEBHOOK_URL": mock.url + "/hook"}
+        r = subprocess.run([sys.executable, "-I", os.path.join(ROOT, "watcher.py"), "--state",
+                            os.path.join(tempfile.mkdtemp(), "s.json")], env=env,
+                           capture_output=True, text=True, timeout=60)
+        self.assertEqual(r.returncode, 1)
+        self.assertIn("Couldn't post to chat (HTTP 500)", r.stderr)
+        self.assertNotIn(mock.url, r.stdout + r.stderr)
 
 
 class TestClasses(unittest.TestCase):
@@ -240,6 +323,7 @@ class TestToken(unittest.TestCase):
 
     def test_expiry_warning_once_a_day(self):
         h = Harness(self)
+        h.mock.fail = {}
         h.run()  # first run + digest
         w.TOKEN_ISSUED = (datetime.now(w.TZ).date() - timedelta(days=82)).isoformat()
         w.TOKEN_EXPIRES = ""

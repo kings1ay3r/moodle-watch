@@ -18,6 +18,9 @@ Environment:
   CLASS_ICAL_URL    optional extra timetable feed (.ics) for classes Moodle doesn't list
   MOODLE_TOKEN_ISSUED / MOODLE_TOKEN_EXPIRES / TOKEN_LIFETIME_DAYS (84) / TOKEN_WARN_DAYS (5)
                     early warning before the token expires (set by get_token.py)
+  DOWN_ALERT_AFTER (2) / DOWN_REMIND_HOURS (6) / SECTION_ALERT_AFTER (3)
+                    "can't reach Moodle" and "can't read a section" alerts
+  MOODLE_TIMEOUT (40) / MOODLE_RETRIES (3)   per-request timeout in seconds; attempts
   SLACK_BOT_TOKEN   optional (Slack only): bot token with chat:write. With
   SLACK_CHANNEL_ID  the channel id, class reminders are booked with Slack's
                     chat.scheduleMessage instead of a run waiting for the moment.
@@ -59,6 +62,10 @@ TOKEN_ISSUED = env("MOODLE_TOKEN_ISSUED")            # YYYY-MM-DD, set by get_to
 TOKEN_EXPIRES = env("MOODLE_TOKEN_EXPIRES")          # YYYY-MM-DD, if you know the real date
 TOKEN_LIFETIME_DAYS = int(env("TOKEN_LIFETIME_DAYS", "84"))  # Moodle default: 12 weeks
 TOKEN_WARN_DAYS = int(env("TOKEN_WARN_DAYS", "5"))
+# "Can't reach Moodle": alert after this many failed runs in a row, then every N hours.
+DOWN_ALERT_AFTER = int(env("DOWN_ALERT_AFTER", "2"))
+DOWN_REMIND_HOURS = int(env("DOWN_REMIND_HOURS", "6"))
+SECTION_ALERT_AFTER = int(env("SECTION_ALERT_AFTER", "3"))  # one section failing N runs in a row
 # Calendar events from these activity types are class sessions, not deadlines.
 CLASS_MODULES = {"attendance", "bigbluebuttonbn", "zoom", "msteams", "teams",
                  "webex", "googlemeet", "jitsi"}
@@ -95,7 +102,19 @@ class TokenInvalid(Exception):
 
 
 class MoodleError(Exception):
-    pass
+    """A Moodle call failed. `reason` is short and safe to log (no URLs, no data)."""
+
+    def __init__(self, message: str, reason: str = "error"):
+        super().__init__(message)
+        self.reason = reason
+
+
+class MoodleUnreachable(MoodleError):
+    """Moodle couldn't be reached at all: network, timeout, HTTP error, maintenance."""
+
+
+class ChatError(Exception):
+    """Posting to the chat webhook failed."""
 
 
 # ----------------------------------------------------------------- Moodle API
@@ -117,34 +136,66 @@ def flatten(value, prefix=""):
 
 
 class Moodle:
-    def __init__(self, site: str, token: str):
+    def __init__(self, site: str, token: str, timeout: float = 40, retries: int = 3,
+                 retry_delay: float = 3):
         self.site = site
         self.token = token
+        self.timeout, self.retries, self.retry_delay = timeout, max(1, retries), retry_delay
+
+    def _post(self, url: str, data: bytes, headers: dict, retries: int | None = None,
+              timeout: float | None = None):
+        """POST and parse JSON, retrying network trouble. Raises MoodleUnreachable."""
+        req = urllib.request.Request(url, data=data, headers={"User-Agent": "moodle-watcher/1.0", **headers})
+        retries = retries or self.retries
+        for attempt in range(retries):
+            try:
+                with urllib.request.urlopen(req, timeout=timeout or self.timeout) as r:
+                    raw = r.read()
+                break
+            except urllib.error.HTTPError as e:  # 5xx/4xx: e.g. 503 during maintenance
+                body = e.read()[:4000].decode("utf-8", "replace").lower()
+                e.close()
+                reason = "maintenance page" if "maintenance" in body else f"HTTP {e.code}"
+                if attempt == retries - 1:
+                    raise MoodleUnreachable(reason, reason) from None
+            except (TimeoutError, OSError) as e:  # URLError, resets, DNS, socket timeout
+                text = str(getattr(e, "reason", e)).lower()
+                reason = "timeout" if isinstance(e, TimeoutError) or "timed out" in text else "network error"
+                if attempt == retries - 1:
+                    raise MoodleUnreachable(reason, reason) from None
+            time.sleep(self.retry_delay * (attempt + 1))
+        try:
+            return json.loads(raw)
+        except ValueError:  # an HTML page instead of JSON, typically maintenance
+            text = raw[:4000].decode("utf-8", "replace").lower()
+            reason = "maintenance page" if "maintenance" in text else "unexpected response (not JSON)"
+            raise MoodleUnreachable(reason, reason) from None
+
+    def public_config(self) -> dict:
+        """tool_mobile_get_public_config: needs no token; tells us about maintenance."""
+        res = self._post(f"{self.site}/lib/ajax/service-nologin.php?info=tool_mobile_get_public_config",
+                         json.dumps([{"index": 0, "methodname": "tool_mobile_get_public_config",
+                                      "args": {}}]).encode(),
+                         {"Content-Type": "application/json"}, retries=1, timeout=min(self.timeout, 20))
+        return res[0]["data"] if isinstance(res, list) and not res[0].get("error") else {}
 
     def call(self, fn: str, **params):
         if fn not in READ_ONLY_FUNCTIONS:
             raise ValueError(f"{fn} is not on the read-only allowlist")
         fields = [("wstoken", self.token), ("wsfunction", fn),
                   ("moodlewsrestformat", "json")] + flatten(params)
-        req = urllib.request.Request(
-            f"{self.site}/webservice/rest/server.php",
-            data=urllib.parse.urlencode(fields).encode(),
-            headers={"User-Agent": "moodle-watcher/1.0"},
-        )
-        for attempt in range(3):
-            try:
-                with urllib.request.urlopen(req, timeout=40) as r:
-                    body = json.load(r)
-                break
-            except (urllib.error.URLError, TimeoutError) as e:
-                if attempt == 2:
-                    raise MoodleError(f"{fn}: network error {e}") from None
-                time.sleep(3 * (attempt + 1))
+        try:
+            body = self._post(f"{self.site}/webservice/rest/server.php",
+                              urllib.parse.urlencode(fields).encode(), {})
+        except MoodleUnreachable as e:
+            raise MoodleUnreachable(f"{fn}: {e}", e.reason) from None
         if isinstance(body, dict) and "exception" in body:
-            code = body.get("errorcode", "")
+            code = body.get("errorcode", "") or "error"
             if code in ("invalidtoken", "invalidtimedtoken"):
                 raise TokenInvalid(body.get("message", code))
-            raise MoodleError(f"{fn}: {code} {body.get('message', '')}".strip())
+            if code == "sitemaintenance":
+                raise MoodleUnreachable(f"{fn}: site maintenance", "maintenance mode")
+            raise MoodleError(f"{fn}: {code} {body.get('message', '')}".strip(), code)
         return body
 
 
@@ -466,8 +517,13 @@ class Chat:
                 self.url, data=json.dumps({key: chunk}).encode(),
                 headers={"Content-Type": "application/json",
                          "User-Agent": "moodle-watcher/1.0"})
-            with urllib.request.urlopen(req, timeout=30):
-                pass
+            try:
+                with urllib.request.urlopen(req, timeout=30):
+                    pass
+            except urllib.error.HTTPError as e:
+                raise ChatError(f"HTTP {e.code}") from None
+            except (TimeoutError, OSError) as e:
+                raise ChatError(type(e).__name__) from None
 
     def _chunks(self, text: str):
         limit, buf = self.LIMITS[self.flavor], ""
@@ -690,6 +746,71 @@ def remind_classes(chat: Chat, state: dict, classes: list[dict], state_path: str
     return sent
 
 
+def duration(sec: int) -> str:
+    if sec < 3600:
+        return f"~{max(1, round(sec / 60))} min"
+    hours = round(sec / 3600, 1)
+    return f"~{hours:g} h"
+
+
+def since_text(ts: int, now: int) -> str:
+    same_day = datetime.fromtimestamp(ts, TZ).date() == datetime.fromtimestamp(now, TZ).date()
+    return hm(ts) if same_day else datetime.fromtimestamp(ts, TZ).strftime("%a %H:%M")
+
+
+def down_message(chat: Chat, down: dict, maintenance_note: str, now: int) -> str:
+    maint = "maintenance" in down["reason"]
+    head = "🛠️ Moodle is in maintenance" if maint else "⚠️ Can't reach Moodle"
+    text = (f"{chat.bold(head + ' since ' + since_text(down['since'], now))} "
+            f"({chat.esc(down['reason'])}, {down['count']} checks in a row).")
+    if maintenance_note:
+        text += "\n" + chat.esc(maintenance_note)
+    return text + "\nNo updates until it's back. You'll get a message when it is."
+
+
+def handle_down(m: Moodle, chat: Chat, state: dict, state_path: str, now: int,
+                err: Exception) -> None:
+    """Moodle couldn't be reached. Alert after DOWN_ALERT_AFTER failed runs in a row
+    (so one blip stays quiet), then remind every DOWN_REMIND_HOURS."""
+    down = state.get("down") or {"since": now, "count": 0, "last_alert": 0}
+    down["count"] += 1
+    down["reason"] = getattr(err, "reason", "") or type(err).__name__
+    note = ""
+    try:  # Moodle's public config says whether it's in maintenance (no token needed)
+        cfg = m.public_config()
+        if cfg.get("maintenanceenabled"):
+            down["reason"] = "maintenance mode"
+            note = strip_html(cfg.get("maintenancemessage"), 300)
+    except Exception:
+        pass
+    state["down"] = down
+    save_state(state_path, state)  # count the failure even if posting fails below
+    due = down["count"] >= DOWN_ALERT_AFTER and (
+        not down["last_alert"] or now - down["last_alert"] >= DOWN_REMIND_HOURS * 3600)
+    if due:
+        chat.send(down_message(chat, down, note, now))
+        down["last_alert"] = now
+        save_state(state_path, state)
+    print(f"moodle unreachable ({down['reason']}): {down['count']} failed run(s) in a row, "
+          f"alert {'sent' if due else 'not sent'}")
+
+
+def section_streak_alerts(chat: Chat, state: dict, data: dict, now: int) -> str:
+    """Alert once when the same section fails SECTION_ALERT_AFTER runs in a row."""
+    old, new, lines = state.get("section_fail", {}), {}, []
+    for label in data["error_sections"]:
+        st = old.get(label) or {"since": now, "count": 0, "alerted": False}
+        st["count"] += 1
+        if st["count"] >= SECTION_ALERT_AFTER and not st["alerted"]:
+            detail = next((e[len(label) + 2:] for e in data["errors"] if e.startswith(label + ":")), "")
+            lines.append(f"⚠️ Couldn't read {chat.bold(label)} for {duration(now - st['since'])}"
+                         + (f": {chat.esc(detail[:200])}" if detail else ""))
+            st["alerted"] = True
+        new[label] = st
+    state["section_fail"] = new  # a section that works again drops out
+    return "\n".join(lines)
+
+
 def run(m: Moodle, chat: Chat, state_path: str, force_digest=False, now=None,
         clock=time.time, sleep=time.sleep, sched: SlackScheduler | None = None) -> int:
     now = int(now or time.time())
@@ -698,13 +819,21 @@ def run(m: Moodle, chat: Chat, state_path: str, force_digest=False, now=None,
     try:
         data = collect(m, now)
     except TokenInvalid:
+        state.pop("down", None)  # Moodle answered, so it isn't down
         if state.get("token_alert") != today:
             chat.send(token_message(chat))
             state["token_alert"] = today
             save_state(state_path, state)
         print("Token invalid; alert sent once today.", file=sys.stderr)
         return 0
+    except (MoodleError, OSError, ValueError) as e:
+        handle_down(m, chat, state, state_path, now, e)
+        return 0
     state.pop("token_alert", None)
+
+    down = state.pop("down", None)
+    if down and down.get("last_alert"):  # we told the user it was down: say it's back
+        chat.send(f"{chat.bold('✅ Moodle reachable again')} (down {duration(now - down['since'])}).")
 
     first = not state.get("initialised")
     alerts, state = diff(state, data, now)
@@ -713,6 +842,9 @@ def run(m: Moodle, chat: Chat, state_path: str, force_digest=False, now=None,
                   f" as {chat.esc(data['user'])}: watching {len(data['courses'])} course(s).")
     elif alerts:
         chat.send(render_alerts(chat, alerts, now))
+    streak = section_streak_alerts(chat, state, data, now)
+    if streak:
+        chat.send(streak)
 
     # Early warning before the token expires: once a day, inside the digest if one goes out now.
     days, estimated = token_days_left(datetime.fromtimestamp(now, TZ).date())
@@ -762,7 +894,16 @@ def main() -> int:
     bot, channel = env("SLACK_BOT_TOKEN"), env("SLACK_CHANNEL_ID")
     if flavor == "slack" and bot and channel and not args.dry_run:
         sched = SlackScheduler(bot, channel)
-    return run(Moodle(SITE, token), chat, args.state, force_digest=args.digest, sched=sched)
+    moodle = Moodle(SITE, token, timeout=float(env("MOODLE_TIMEOUT", "40")),
+                    retries=int(env("MOODLE_RETRIES", "3")))
+    try:
+        return run(moodle, chat, args.state, force_digest=args.digest, sched=sched)
+    except ChatError as e:
+        # Chat is how we tell you about problems. If it's broken, fail the run so
+        # GitHub emails you instead.
+        print(f"Couldn't post to chat ({e}). Failing this run so GitHub emails you; "
+              "check CHAT_WEBHOOK_URL.", file=sys.stderr)
+        return 1
 
 
 if __name__ == "__main__":
