@@ -32,6 +32,7 @@ from __future__ import annotations
 
 import argparse
 import hashlib
+import hmac
 import html
 import json
 import os
@@ -88,9 +89,19 @@ READ_ONLY_FUNCTIONS = {
 }
 
 
+# Key for state hashes, set from MOODLE_TOKEN in main(). In a public repo, pull-request
+# workflows from forks can read the Actions cache. Grades have few possible values,
+# so a plain hash could be reversed by trying them all; a keyed hash can't without
+# the token, which pull requests never get.
+HASH_KEY = b""
+
+
 def h(value) -> str:
-    """Short one-way hash, so the state file never holds grades or titles."""
-    return hashlib.sha256(str(value).encode()).hexdigest()[:16]
+    """Short one-way (keyed) hash, so the state file never holds grades or titles."""
+    data = str(value).encode()
+    if HASH_KEY:
+        return hmac.new(HASH_KEY, data, hashlib.sha256).hexdigest()[:16]
+    return hashlib.sha256(data).hexdigest()[:16]
 
 
 def is_hash(v) -> bool:
@@ -447,12 +458,18 @@ def diff(state: dict, data: dict, now: int) -> tuple[list[dict], dict]:
     new["notifications"] = (list(data["notifications"]) +
                             [x for x in seen if x not in data["notifications"]])[:500]
 
-    # Grades released or changed
-    old = {k: v if is_hash(v) else h(v) for k, v in state.get("grades", {}).items()}
+    # Grades released or changed. If the hash key changed (new token, or state from
+    # before keyed hashes), old hashes can't be compared: re-baseline quietly and
+    # alert only for grade items never seen before.
+    key_id = h("state-key-id")
+    rebase = state.get("key_id") != key_id
+    raw = state.get("grades", {})
+    old = {} if rebase else {k: v if is_hash(v) else h(v) for k, v in raw.items()}
     for key, g in data["grades"].items():
-        if old.get(key) != h(g["grade"]):
+        if (key not in raw) if rebase else (old.get(key) != h(g["grade"])):
             add("grade", changed=key in old, **g)
     new["grades"] = {**old, **{k: h(g["grade"]) for k, g in data["grades"].items()}}
+    new["key_id"] = key_id
 
     # New or updated course materials
     old = state.get("modules", {})
@@ -889,6 +906,8 @@ def main() -> int:
         print("CHAT_WEBHOOK_URL is not set: skipping. See README → Setup.")
         return 0
     flavor = env("CHAT_FLAVOR", "slack").lower()
+    global HASH_KEY
+    HASH_KEY = hashlib.sha256(b"moodle-watcher-state:" + token.encode()).digest()
     chat = Chat(url, flavor, args.dry_run)
     sched = None
     bot, channel = env("SLACK_BOT_TOKEN"), env("SLACK_CHANNEL_ID")

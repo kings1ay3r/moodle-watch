@@ -143,6 +143,22 @@ class TestAlerts(unittest.TestCase):
             json.dump(st, f)
         self.assertFalse(any("graded" in m for m in h.run(offset=120)))
 
+    def test_keyed_hashes_and_quiet_rebaseline_on_new_key(self):
+        self.addCleanup(setattr, w, "HASH_KEY", w.HASH_KEY)
+        h = Harness(self)
+        h.run()
+        h.mock.add_news()
+        h.run(offset=60)  # grade recorded with the unkeyed hash
+        plain = h.load()["grades"]
+        w.HASH_KEY = b"k" * 32  # e.g. a renewed token
+        self.assertNotEqual(w.h(GRADE), hashlib.sha256(GRADE.encode()).hexdigest()[:16])
+        out = h.run(offset=120)
+        self.assertFalse(any("graded" in m or "changed to" in m for m in out))  # no false alert
+        self.assertNotEqual(h.load()["grades"], plain)  # now keyed
+        h.mock.world["grades"].append({"id": 8, "itemname": "Quiz", "graderaw": 5,
+                                       "gradeformatted": "5,00"})
+        self.assertTrue(any("Quiz graded" in m for m in h.run(offset=180)))
+
     def test_mattermost_and_discord_formatting(self):
         for flavor in ("mattermost", "discord"):
             h = Harness(self, flavor)
