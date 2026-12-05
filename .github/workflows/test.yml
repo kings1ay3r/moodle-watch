@@ -1,0 +1,20 @@
+name: Tests
+
+# Runs on every push and pull request with NO secrets. The suite includes a
+# log-leak guard: it runs watcher.py against a mock Moodle and fails if any course
+# name, title or grade shows up in the run log (public repos have public logs).
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - name: Unit tests and log-leak guard
+        run: python3 -I -m unittest discover -s tests -v

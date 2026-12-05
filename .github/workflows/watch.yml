@@ -1,0 +1,83 @@
+name: Moodle watcher
+
+on:
+  schedule:
+    # Every 30 min, 04:00–21:30 UTC = 06:00–23:30 Vilnius in winter (07:00–00:30 in summer).
+    # Cron is always UTC: if your WATCH_TZ is far from UTC, shift the hour range.
+    # ~36 runs/day ≈ 1,100 Actions minutes/month, plus waits for on-time class reminders
+    # (~15 min per class), inside the 2,000 free for private repos.
+    - cron: "*/30 4-21 * * *"
+  workflow_dispatch:
+    inputs:
+      digest:
+        description: "Send the daily digest now"
+        type: boolean
+        default: false
+
+concurrency:
+  group: moodle-watcher
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  watch:
+    runs-on: ubuntu-latest
+    timeout-minutes: 50
+    permissions:
+      contents: read
+      actions: write   # only for the keepalive step below
+    steps:
+      - uses: actions/checkout@v4
+
+      # State (what was already seen) lives in the Actions cache, not in git.
+      # Each run saves a new entry; restore-keys picks the most recent one.
+      - name: Restore state
+        uses: actions/cache/restore@v4
+        with:
+          path: state.json
+          key: watcher-state-${{ github.run_id }}
+          restore-keys: watcher-state-
+
+      - name: Check Moodle and post updates
+        # Unset repo variables arrive as empty strings; watcher.py treats empty as "use the default".
+        env:
+          MOODLE_TOKEN: ${{ secrets.MOODLE_TOKEN }}
+          CHAT_WEBHOOK_URL: ${{ secrets.CHAT_WEBHOOK_URL }}
+          CLASS_ICAL_URL: ${{ secrets.CLASS_ICAL_URL }}
+          SLACK_BOT_TOKEN: ${{ secrets.SLACK_BOT_TOKEN }}
+          SLACK_CHANNEL_ID: ${{ vars.SLACK_CHANNEL_ID }}
+          CHAT_FLAVOR: ${{ vars.CHAT_FLAVOR }}               # default slack
+          MOODLE_URL: ${{ vars.MOODLE_URL }}                 # default https://moodle.vilniustech.lt
+          WATCH_TZ: ${{ vars.WATCH_TZ }}                     # default Europe/Vilnius
+          DIGEST_HOUR: ${{ vars.DIGEST_HOUR }}               # default 8
+          ALERT_HOURS: ${{ vars.ALERT_HOURS }}               # default 48
+          CLASS_LEAD_MIN: ${{ vars.CLASS_LEAD_MIN }}         # default 30
+          CLASS_WAIT_MAX_MIN: ${{ vars.CLASS_WAIT_MAX_MIN }} # default 40
+          MOODLE_TOKEN_ISSUED: ${{ vars.MOODLE_TOKEN_ISSUED }}     # set by get_token.py
+          MOODLE_TOKEN_EXPIRES: ${{ vars.MOODLE_TOKEN_EXPIRES }}   # optional real expiry date
+          TOKEN_LIFETIME_DAYS: ${{ vars.TOKEN_LIFETIME_DAYS }}     # default 84 (12 weeks)
+          TOKEN_WARN_DAYS: ${{ vars.TOKEN_WARN_DAYS }}             # default 5
+        run: python3 watcher.py --state state.json ${{ inputs.digest && '--digest' || '' }}
+
+      - name: Save state
+        if: always() && hashFiles('state.json') != ''
+        uses: actions/cache/save@v4
+        with:
+          path: state.json
+          key: watcher-state-${{ github.run_id }}
+
+      # GitHub turns off scheduled workflows in PUBLIC repos (e.g. forks) after 60 days
+      # without repo activity. Re-enabling the workflow through the API once a day keeps
+      # it alive without commits, so a fork never goes silent or drifts from upstream.
+      - name: Keep the schedule alive
+        if: always() && github.event_name == 'schedule'
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if [ "$(date -u +%H)" = "06" ]; then   # the 06:00 and 06:30 UTC runs
+            gh api --method PUT "repos/${GITHUB_REPOSITORY}/actions/workflows/watch.yml/enable" \
+              && echo "keepalive: workflow re-enabled"
+          fi
