@@ -319,6 +319,7 @@ Nothing else changes. The next run continues where it left off, including alerts
 | Missing a course | Courses that ended over 4 months ago, or are hidden, are skipped on purpose. |
 | Hit the Actions minutes limit (private repos get 2,000/month) | Use Slack exact reminders (8.1), or narrow the `cron:` hours. |
 | Nothing ever runs | Open **Actions** in your fork and enable workflows (step 2). |
+| Manual runs work, but no scheduled run after an hour | GitHub sometimes misses a new schedule. Make it register again: **Actions → Moodle watcher → ⋯ → Disable workflow**, then **Enable workflow**. Or run `gh workflow disable "Moodle watcher" --repo <you>/moodle-watch` and then `gh workflow enable "Moodle watcher" --repo <you>/moodle-watch`. Scheduled runs show `schedule` as the event in the run list. |
 | `gh secret set` says "HTTP 403" or sets it on the wrong repo | Run `gh repo set-default <you>/moodle-watch`, or add `--repo <you>/moodle-watch`. |
 | GitHub emailed "scheduled workflow disabled" | The repo was quiet for 60 days and the daily keepalive didn't run. Re-enable it under **Actions → Moodle watcher → Enable workflow**. |
 
