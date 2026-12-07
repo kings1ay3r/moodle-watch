@@ -77,10 +77,14 @@ gh workflow run "Moodle watcher"
 The first run posts "✅ Moodle watcher connected" and a digest. It records what already exists, so you
 aren't flooded with old items. Alerts start from the second run.
 
-### 5. Optional: exact-time class reminders on Slack
-Without this, a run that finds a class reminder due within 40 min **waits** for the exact moment, because
-GitHub's cron starts 5–15 min late. That costs about 15 Actions minutes per class, and private repos get
-2,000 free minutes a month. With a Slack bot token, Slack books each reminder at the exact time, so no run waits:
+### 5. Recommended on Slack: an on-time digest and class reminders
+GitHub runs scheduled workflows "when it can": runs start 5–15 min late, and on busy days whole stretches are
+skipped for hours. Without a bot token, the morning digest goes out on the first run after `DIGEST_HOUR`, which
+can be mid-afternoon, and a run that finds a class reminder due within 40 min **waits** for the exact moment
+(about 15 Actions minutes per class; private repos get 2,000 free minutes a month).
+With a Slack bot token, every run books the next digest (at `DIGEST_HOUR`:00) and each class reminder in Slack
+with `chat.scheduleMessage`, so they arrive on the minute however late GitHub runs. Each run re-books the digest
+with fresh content.
 
 1. In the same Slack app: *OAuth & Permissions → Bot Token Scopes → add `chat:write`*, then click
    *Install to Workspace* and copy the **Bot User OAuth Token** (`xoxb-…`).
@@ -90,7 +94,9 @@ GitHub's cron starts 5–15 min late. That costs about 15 Actions minutes per cl
 gh secret set SLACK_BOT_TOKEN                       # paste the xoxb- token
 gh variable set SLACK_CHANNEL_ID --body C0XXXXXXX
 ```
-If booking ever fails (for example, the bot isn't in the channel), the watcher falls back to waiting.
+If booking ever fails (for example, the bot isn't in the channel), the watcher falls back to sending from a run.
+
+To change the digest time (default 08:00 local): `gh variable set DIGEST_HOUR --body 7`.
 
 ## Using another university's Moodle
 1. Pass `--url https://your-moodle` to `get_token.py`. It tells you right away if your Moodle has the
@@ -99,8 +105,8 @@ If booking ever fails (for example, the bot isn't in the channel), the watcher f
    ```bash
    gh variable set WATCH_TZ --body Europe/Berlin
    ```
-3. The schedule in `.github/workflows/watch.yml` is in **UTC** and covers 04:00–21:30 UTC. If you're far from
-   UTC, shift the hour range in the `cron:` line.
+3. The schedule in `.github/workflows/watch.yml` is in **UTC** and covers 04:07–21:37 UTC. If you're far from
+   UTC, shift the hour ranges in the `cron:` lines.
 
 Course names are shown without a trailing "(…)" suffix. If your university's Moodle uses
 username/password sign-in inside the app instead of a browser sign-in, the launch link may not work.

@@ -22,8 +22,9 @@ Environment:
                     "can't reach Moodle" and "can't read a section" alerts
   MOODLE_TIMEOUT (40) / MOODLE_RETRIES (3)   per-request timeout in seconds; attempts
   SLACK_BOT_TOKEN   optional (Slack only): bot token with chat:write. With
-  SLACK_CHANNEL_ID  the channel id, class reminders are booked with Slack's
-                    chat.scheduleMessage instead of a run waiting for the moment.
+  SLACK_CHANNEL_ID  the channel id, class reminders and the daily digest are
+                    booked with Slack's chat.scheduleMessage, so they arrive on
+                    the minute even when GitHub delays or skips scheduled runs.
 
 Privacy: run logs show counts only, and the state file keeps ids, timestamps
 and hashes only (no grades, titles or course names). Repos can be public.
@@ -42,7 +43,7 @@ import time
 import urllib.error
 import urllib.parse
 import urllib.request
-from datetime import date, datetime, timedelta, timezone
+from datetime import date, datetime, time as dtime, timedelta, timezone
 from zoneinfo import ZoneInfo
 
 def env(name: str, default: str = "") -> str:
@@ -737,6 +738,43 @@ def book_classes(chat: Chat, sched: SlackScheduler, state: dict, classes: list[d
     return made
 
 
+def next_digest_slot(now: int, skip_day: str | None = None) -> int:
+    """Timestamp of the next DIGEST_HOUR:00 local time at least 2 min away
+    (Slack refuses bookings in the past), skipping the day skip_day."""
+    day = datetime.fromtimestamp(now, TZ).date()
+    for _ in range(3):
+        at = int(datetime.combine(day, dtime(DIGEST_HOUR), tzinfo=TZ).timestamp())
+        if at >= now + 120 and day.isoformat() != skip_day:
+            return at
+        day += timedelta(days=1)
+    return at
+
+
+def book_digest(chat: Chat, sched: SlackScheduler, state: dict, data: dict, now: int) -> bool:
+    """Book the next daily digest at exactly DIGEST_HOUR:00 with Slack, so it
+    doesn't depend on when GitHub gets round to a scheduled run (it often
+    skips them for hours). Each run re-books it with fresh content. Returns
+    True if a digest booking is in place."""
+    b = state.get("digest_booking")
+    at = next_digest_slot(now, skip_day=state.get("last_digest"))
+    day = datetime.fromtimestamp(at, TZ).date().isoformat()
+    if b and b["day"] == day and b["at"] == at and b["at"] - now < 300:
+        return True  # too close to touch safely: let Slack post it
+    if b:
+        try:
+            sched.cancel(b["id"])
+        except Exception as e:
+            print(f"slack: couldn't cancel the digest booking ({e})")
+        state.pop("digest_booking", None)
+    try:
+        msg_id = sched.schedule(render_digest(chat, data, at), at)
+    except Exception as e:  # fall back to sending from a run after DIGEST_HOUR
+        print(f"slack: digest booking failed ({e}); sending from the next run instead")
+        return False
+    state["digest_booking"] = {"id": msg_id, "at": at, "day": day}
+    return True
+
+
 def remind_classes(chat: Chat, state: dict, classes: list[dict], state_path: str,
                    clock=time.time, sleep=time.sleep) -> int:
     """Send each class's reminder CLASS_LEAD before it starts. GitHub's cron starts
@@ -870,12 +908,20 @@ def run(m: Moodle, chat: Chat, state_path: str, force_digest=False, now=None,
         expiry = expiry_line(chat, days, estimated)
         state["expiry_warn"] = today
 
+    # A digest Slack already posted at the booked time counts as today's digest.
+    b = state.get("digest_booking")
+    if b and b["at"] <= now:
+        state["last_digest"] = max(state.get("last_digest") or "", b["day"])
+        state.pop("digest_booking")
+
     local_hour = datetime.fromtimestamp(now, TZ).hour
     if force_digest or first or (local_hour >= DIGEST_HOUR and state.get("last_digest") != today):
         chat.send(render_digest(chat, data, now, expiry))
         state["last_digest"] = today
     elif expiry:
         chat.send(expiry)
+    if sched:
+        book_digest(chat, sched, state, data, now)
 
     booked = book_classes(chat, sched, state, data["classes"], now) if sched else 0
     save_state(state_path, state)

@@ -2,11 +2,16 @@ name: Moodle watcher
 
 on:
   schedule:
-    # Every 30 min, 04:00–21:30 UTC = 06:00–23:30 Vilnius in winter (07:00–00:30 in summer).
+    # Every 30 min, 04:07–21:37 UTC = 06:07–23:37 Vilnius in winter (07:07–00:37 in summer).
+    # Odd minutes on purpose: GitHub delays or drops runs scheduled on :00/:30 when it's busy.
     # Cron is always UTC: if your WATCH_TZ is far from UTC, shift the hour range.
     # ~36 runs/day ≈ 1,100 Actions minutes/month, plus waits for on-time class reminders
     # (~15 min per class), inside the 2,000 free for private repos.
-    - cron: "*/30 4-21 * * *"
+    # GitHub may still skip runs for hours, so with SLACK_BOT_TOKEN the digest and class
+    # reminders are booked in Slack at the exact time instead of relying on a run.
+    - cron: "7,37 4-21 * * *"
+    # Extra runs just after 07:00 Vilnius (05:03 UTC winter, 04:03 UTC summer) for DIGEST_HOUR=7.
+    - cron: "3,13 4,5 * * *"
   workflow_dispatch:
     inputs:
       digest:

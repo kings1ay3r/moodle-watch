@@ -60,18 +60,28 @@ class Harness:
 
 class FakeSched:
     def __init__(self, fail=None):
-        self.booked, self.cancelled, self.fail = {}, [], fail
+        self.booked, self.cancelled, self.fail, self.made = {}, [], fail, {}
 
     def schedule(self, text, at):
         if self.fail:
             raise RuntimeError(self.fail)
-        key = f"Q{len(self.booked) + len(self.cancelled) + 1}"
-        self.booked[key] = (text, at)
+        key = f"Q{len(self.made) + 1}"
+        self.booked[key] = self.made[key] = (text, at)
         return key
 
     def cancel(self, key):
         self.cancelled.append(key)
         self.booked.pop(key, None)
+
+    # class reminders and digests are booked side by side; tests look at one kind
+    def classes(self):
+        return {k: v for k, v in self.booked.items() if "digest" not in v[0]}
+
+    def digests(self):
+        return {k: v for k, v in self.booked.items() if "digest" in v[0]}
+
+    def cancelled_classes(self):
+        return [k for k in self.cancelled if "digest" not in self.made[k][0]]
 
 
 # ----------------------------------------------------------------- privacy
@@ -291,14 +301,55 @@ class TestClasses(unittest.TestCase):
         h.mock.world["cal"][0]["timestart"] = start
         sched = FakeSched()
         out = h.run(sched=sched)
-        self.assertEqual([at for _, at in sched.booked.values()], [start - 1800])
+        self.assertEqual([at for _, at in sched.classes().values()], [start - 1800])
         self.assertFalse(any("Class in" in m for m in out))
         h.run(offset=60, sched=sched)
-        self.assertEqual(len(sched.booked), 1)  # not booked twice
+        self.assertEqual(len(sched.classes()), 1)  # not booked twice
+        first_key = next(iter(sched.classes()))
         h.mock.world["cal"][0]["timestart"] = start + 3600  # class moved
         h.run(offset=120, sched=sched)
-        self.assertEqual(sched.cancelled, ["Q1"])
-        self.assertEqual([at for _, at in sched.booked.values()], [start + 3600 - 1800])
+        self.assertEqual(sched.cancelled_classes(), [first_key])
+        self.assertEqual([at for _, at in sched.classes().values()], [start + 3600 - 1800])
+
+    def test_digest_is_booked_at_the_digest_hour(self):
+        h = Harness(self)
+        sched = FakeSched()
+        h.run(sched=sched)  # first run sends a digest now and books the next one
+        (text, at), = sched.digests().values()
+        local = datetime.fromtimestamp(at, w.TZ)
+        self.assertEqual((local.hour, local.minute), (w.DIGEST_HOUR, 0))
+        self.assertGreater(at, h.mock.now)
+        self.assertIn("digest", text)
+        # a later run re-books it with fresh content: still exactly one booking
+        h.run(offset=600, sched=sched)
+        self.assertEqual([a for _, a in sched.digests().values()], [at])
+        # once Slack has posted it, no run sends a second digest that day
+        out = h.run(offset=at - h.mock.now + 3600, sched=sched)
+        self.assertFalse(any("digest" in m for m in out))
+        self.assertEqual(h.load()["last_digest"], local.date().isoformat())
+        # (real Slack drops a message once posted; the fake keeps it, so look ahead only)
+        (nxt,) = [a for _, a in sched.digests().values() if a > at]
+        self.assertEqual(nxt, w.next_digest_slot(at + 3600))
+
+    def test_digest_booking_failure_falls_back_to_sending(self):
+        h = Harness(self)
+        h.run(sched=FakeSched(fail="not_in_channel"))
+        st = h.load()
+        st["last_digest"] = "2000-01-01"
+        with open(h.state, "w") as f:
+            json.dump(st, f)
+        late = w.next_digest_slot(h.mock.now) + 3600 - h.mock.now  # an hour after the slot
+        out = h.run(offset=late, sched=FakeSched(fail="not_in_channel"))
+        self.assertTrue(any("digest" in m for m in out))
+
+    def test_next_digest_slot(self):
+        day = datetime(2026, 12, 7, tzinfo=w.TZ)
+        before = int(day.replace(hour=w.DIGEST_HOUR - 1).timestamp())
+        after = int(day.replace(hour=w.DIGEST_HOUR, minute=30).timestamp())
+        slot = int(day.replace(hour=w.DIGEST_HOUR).timestamp())
+        self.assertEqual(w.next_digest_slot(before), slot)
+        self.assertEqual(w.next_digest_slot(after), slot + 86400)
+        self.assertEqual(w.next_digest_slot(before, skip_day="2026-12-07"), slot + 86400)
 
     def test_booking_failure_falls_back_to_waiting(self):
         h = Harness(self)
